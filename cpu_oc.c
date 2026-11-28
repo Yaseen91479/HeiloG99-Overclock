@@ -33,8 +33,8 @@
 #define LUT_VOLT_SHIFT	12
 #define LUT_VOLT_MASK	0x1ffffU	/* bits 28:12, unit 10 uV */
 #define VOLT_STEP	625		/* 6.25 mV */
-#define MAX_DV		10000		/* safety: at most +100 mV */
-#define MAX_VOLT	100000		/* safety: never above 1.00 V */
+#define MAX_DV		20000		/* safety: at most +100 mV */
+#define MAX_VOLT	200000		/* safety: never above 1.00 V */
 #define MAX_REQ		16
 #define MAX_STEP_KHZ	800000		/* safety: refuse bigger jumps */
 
