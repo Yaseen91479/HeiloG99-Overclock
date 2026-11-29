@@ -620,7 +620,7 @@ async function gpuPin(idx) {
   await read('echo ' + idx + ' > ' + GPU_PROC + '/fix_target_opp_index');
   await sleep(600);
   const st = await read('grep GPU-OPP ' + GPU_PROC + '/gpufreq_status');
-  const m = st.match(/Index:\\s*(\\d+)/);
+  const m = st.match(/Index:\s*(\d+)/);
   if (!m || Number(m[1]) !== idx) throw new Error('GPU did not move to OPP ' + idx);
 }
 async function gpuUnpin() {
@@ -647,7 +647,7 @@ async function applyGpu() {
     const r = await exec(MOD_DIR + '/loader ' + MOD_DIR + '/gpu_oc.ko apply=1 freq_khz=' + (freq * 1000));
     if (!r || r.errno !== 0) throw new Error((r && r.stderr) || 'gpu_oc load failed');
     const top = await read('head -1 ' + GPU_PROC + '/gpu_working_opp_table');
-    const f = top.match(/freq:\\s*(\\d+)/);
+    const f = top.match(/freq:\s*(\d+)/);
     if (!f || Number(f[1]) !== freq * 1000) throw new Error('GPU OPP row 0 was not updated to ' + freq + ' MHz');
     await gpuPin(0);
   } catch (error) {
@@ -672,7 +672,7 @@ async function syncGpu() {
   if (live.gpuHeld) {
     try {
       const top = await read('head -1 ' + GPU_PROC + '/gpu_working_opp_table');
-      const f = top.match(/freq:\\s*(\\d+)/);
+      const f = top.match(/freq:\s*(\d+)/);
       if (f) settings.gpuPos = Math.round(Number(f[1]) / 1000);
     } catch (_) {}
   } else if (settings.gpuHeld !== null) {
