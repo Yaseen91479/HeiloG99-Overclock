@@ -109,8 +109,8 @@ const LS_KEY = 'heilog99.settings.v2';
 const SNAP_KEY = 'heilog99.snapshot.v2';
 const GPU_PROC = '/proc/gpufreqv2';
 const GPU_SAFE_IDX = 20;            // stock working row, never touched by gpu_oc
-const LITTLE_WARN = 2400;           // above this: warning + confirm tap (MHz)
-const BIG_WARN = 2500;
+const LITTLE_WARN = 1800;           // above this: warning + confirm tap (MHz)
+const BIG_WARN = 1800;
 const MAX_STEP_KHZ = 800000;        // must match MAX_STEP_KHZ in cpu_oc.c
 const GPU_OPP_MHZ = [1100, 1086, 1072, 1058, 1045, 1031, 1017, 1003, 990, 976, 962, 948, 935, 921, 907, 893, 880, 868, 857, 846, 835, 823, 812, 801, 790, 778, 767, 756, 745, 733, 722, 711, 700, 674, 648, 622, 596, 570, 545, 519, 493, 467, 441, 415, 390];
 
@@ -120,7 +120,7 @@ const gb1 = (kb) => (kb / 1048576).toFixed(1);
 const mbText = (kb) => Math.round(kb / 1024).toLocaleString('en-US') + ' MB';
 
 // ---------- saved settings (WebView storage + a file; the newer copy wins) ----------
-const defaults = { little: 2000, big: 2200, lock: false, gpuPos: 44, gpuHeld: null, zram: '', savedAt: 0 };
+const defaults = { little: 1800, big: 1800, lock: false, gpuPos: 44, gpuHeld: null, zram: '', savedAt: 0 };
 let settings = { ...defaults };
 
 function loadLocal() {
