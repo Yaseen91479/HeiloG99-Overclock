@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 env:
   RELEASE_TAG: kernel-src
   ASSET: SM-A075F_16_Opensource.zip
@@ -125,6 +128,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
       - uses: actions/download-artifact@v4
         with:
           name: cpu-oc
@@ -139,6 +144,10 @@ jobs:
           set -euo pipefail
           mkdir -p package/META-INF/com/google/android
           cp module.prop package/module.prop
+          # Stamp the version from the CI run number so KernelSU sees every build as an update.
+          RUN="${GITHUB_RUN_NUMBER}"
+          sed -i "s/^version=.*/version=v0.1.${RUN}/; s/^versionCode=.*/versionCode=${RUN}/" package/module.prop
+          grep -E '^(version|versionCode|updateJson)=' package/module.prop
           cp service.sh package/service.sh
           cp -R webroot package/webroot
           cp artifacts/cpu-oc/modbuild/cpu_oc.ko package/cpu_oc.ko
@@ -193,7 +202,28 @@ jobs:
           : > package/META-INF/com/google/android/updater-script
           (cd package && zip -qr ../HelioG99-Control-WebUI-KSU.zip .)
           unzip -t HelioG99-Control-WebUI-KSU.zip
+
+          # KernelSU update metadata, served from the rolling "update" release.
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/update"
+          jq -n --arg v "v0.1.${RUN}" --argjson c "${RUN}" \
+            --arg z "${BASE}/HelioG99-Control-WebUI-KSU.zip" \
+            --arg l "${BASE}/changelog.md" \
+            '{version:$v,versionCode:$c,zipUrl:$z,changelog:$l}' > update.json
+          git log -8 --pretty='- %s' > changelog.md
+          cat update.json changelog.md
       - uses: actions/upload-artifact@v4
         with:
           name: HelioG99-Control-WebUI-KSU
           path: HelioG99-Control-WebUI-KSU.zip
+      - name: Publish rolling release (KernelSU update channel)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view update >/dev/null 2>&1 || gh release create update \
+            --title "Helio G99 Control (auto-update channel)" \
+            --notes "Rolling release read by KernelSU for module updates. Do not delete." \
+            --latest
+          gh release upload update HelioG99-Control-WebUI-KSU.zip update.json changelog.md \
+            package/cpu_oc.ko package/gpu_oc.ko --clobber
+          gh release edit update --latest
