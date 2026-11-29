@@ -148,13 +148,13 @@ let lastTouch = 0;
 
 function gpuStateText() {
   if (!live.gpuHeld) return 'Automatic';
-  return settings.gpuHeld !== null ? 'Holding ' + settings.gpuPos + ' MHz' : 'Holding a manual value';
+  return settings.gpuHeld !== null ? 'Fixed target ' + settings.gpuPos + ' MHz' : 'Fixed target active';
 }
 
 // ---------- polling: one small command per page ----------
 const SEC = {
   cpu: 'echo @cpu; grep -H . /sys/devices/system/cpu/cpu[0-7]/cpufreq/cpuinfo_cur_freq /sys/devices/system/cpu/cpu[0-7]/cpufreq/scaling_cur_freq 2>/dev/null',
-  gpu: 'echo @gpu; echo "G $(grep -m1 GPU-OPP ' + GPU_PROC + '/gpufreq_status 2>/dev/null)"; echo "D $(cat /sys/class/devfreq/13000000.mali/cur_freq 2>/dev/null)"',
+  gpu: 'echo @gpu; echo "G $(grep -m1 GPU-OPP ' + GPU_PROC + '/gpufreq_status 2>/dev/null)"; D=$(cat /sys/class/devfreq/13000000.mali/cur_freq 2>/dev/null); [ -n "$D" ] || D=$(cat /sys/class/devfreq/13000000.mali/scaling_cur_freq 2>/dev/null); echo "D $D"',
   mem: "echo @mem; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo",
   temp: 'echo @temp; grep -H . /sys/class/thermal/thermal_zone*/temp /sys/class/thermal/thermal_zone*/type 2>/dev/null; echo "B $(cat /sys/class/power_supply/battery/temp 2>/dev/null)"',
   state: 'echo @state; ' +
@@ -236,7 +236,7 @@ function render(d) {
     document.querySelectorAll('#eq i').forEach((bar, i) => { bar.style.height = Math.max(6, pct(d.cores[i], 2600000)) + '%'; });
   });
   if (has.gpu) safe(() => {
-    const mhz = d.gpuKhz ? Math.round(d.gpuKhz / 1000) : (d.gpuHz ? Math.round(d.gpuHz / 1e6) : 0);
+    const mhz = d.gpuHz ? (d.gpuHz >= 10000000 ? Math.round(d.gpuHz / 1e6) : (d.gpuHz >= 1000 ? Math.round(d.gpuHz / 1000) : d.gpuHz)) : (d.gpuKhz ? Math.round(d.gpuKhz / 1000) : 0);
     setText('t-gpu', mhz ? mhz + ' MHz' : '--');
     setText('gpu-live', mhz ? String(mhz) : '--');
     setW('bar-gpu', pct(mhz, 2500));
