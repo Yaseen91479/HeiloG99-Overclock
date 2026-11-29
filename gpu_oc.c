@@ -21,8 +21,8 @@
 #include <linux/kernel.h>
 #include <linux/printk.h>
 
-#define GPU_MAX_KHZ		1900000	/* POSDIV_2 PLL limit per the driver */
-#define GPU_MAX_VOLT		110000	/* 1.10 V, unit 10 uV */
+#define GPU_MAX_KHZ		2600000	/* POSDIV_2 PLL limit per the driver */
+#define GPU_MAX_VOLT		150000	/* 1.10 V, unit 10 uV */
 #define GPU_VOLT_STEP		625	/* 6.25 mV */
 #define GPU_VOLT_PER_MHZ	40	/* 10 uV per MHz above the 1100MHz row */
 #define GPU_VSRAM_FIXED		75000	/* vsram floor, same as the driver */
