@@ -179,8 +179,7 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:12px 0 4px}
   <div class="card">
     <h3>Frequency</h3>
     <div class="slider-row"><span>Target</span><b id="gpu-val">--</b></div>
-    <input id="gpu-slider" type="range" min="0" max="44" step="1" value="44" aria-label="GPU frequency">
-    <p class="hint" id="gpu-hint"></p>
+    <input id="gpu-slider" type="range" min="390" max="2500" step="10" value="1800" aria-label="GPU frequency">\n    <p class="warn" id="gpu-warn" hidden></p>\n    <p class="hint" id="gpu-hint"></p>
     <div class="actions"><button class="btn primary" id="gpu-apply" type="button">Apply</button><button class="btn ghost" id="gpu-restore" type="button">Restore stock</button></div>
     <p class="status" id="gpu-status" role="status"></p>
   </div>
@@ -221,6 +220,6 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:12px 0 4px}
 </section>
 
 </main>
-<script src="./app.js?v=8"></script>
+<script src="./app.js?v=9"></script>
 </body>
 </html>
