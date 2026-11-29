@@ -102,7 +102,8 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:12px 0 4px}
 .seg button{all:unset;box-sizing:border-box;flex:1;text-align:center;padding:12px 4px;border-radius:12px;border:1px solid var(--line);background:var(--card2);font-size:14px;cursor:pointer;transition:transform .12s,border-color .12s}
 .seg button:active:not([disabled]){transform:scale(.96)}
 .seg button.on{border-color:var(--accent);color:var(--accent);font-weight:600}
-.seg button[disabled]{opacity:.35;cursor:default}\n.seg button[hidden]{display:none}
+.seg button[disabled]{opacity:.35;cursor:default}
+.seg button[hidden]{display:none}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .pairbox{background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
 .pairbox span{display:block;color:var(--muted);font-size:12px}
@@ -174,12 +175,15 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:12px 0 4px}
 
 <section id="page-gpu" class="page">
   <div class="head"><button class="back" type="button" data-go="home" aria-label="Back">‹</button><h2>GPU</h2></div>
+  <p class="label">Current frequency</p>
   <p class="hero"><span id="gpu-live">--</span><small>MHz</small></p>
   <p class="state" id="gpu-state">--</p>
   <div class="card">
     <h3>Frequency</h3>
     <div class="slider-row"><span>Target</span><b id="gpu-val">--</b></div>
-    <input id="gpu-slider" type="range" min="390" max="2500" step="10" value="1800" aria-label="GPU frequency">\n    <p class="warn" id="gpu-warn" hidden></p>\n    <p class="hint" id="gpu-hint"></p>
+    <input id="gpu-slider" type="range" min="390" max="2500" step="10" value="1800" aria-label="GPU frequency">
+    <p class="warn" id="gpu-warn" hidden></p>
+    <p class="hint" id="gpu-hint"></p>
     <div class="actions"><button class="btn primary" id="gpu-apply" type="button">Apply</button><button class="btn ghost" id="gpu-restore" type="button">Restore stock</button></div>
     <p class="status" id="gpu-status" role="status"></p>
   </div>
