@@ -2,7 +2,8 @@
 /*
  * gpu_oc: identify working/signed OPP tables of g_gpu and (optionally)
  * replace working[0] (1003MHz) with a signed row 0..6 (1100..1017MHz), or with
- * a custom row above 1100MHz. Default is dry-run. Everything is in memory
+ * a custom row above 1100MHz. Custom limits are 2600000 kHz (2600 MHz) and
+ * 150000 voltage units (1.50 V). Default is dry-run. Everything is in memory
  * only; unload restores it.
  *
  *   ./loader gpu_oc.ko                                      (dry-run)
@@ -14,7 +15,7 @@
  * Custom rows (freq_khz > 1100000) copy posdiv from signed row 0 and set
  * vsram = vgpu (the driver's rule above 750 mV). volt is in 10 uV units and is
  * rounded up to the 6.25 mV PMIC step; 0 = estimate from the signed 1100MHz
- * row (+40 units per MHz). Limits: freq <= 1900000 kHz, volt <= 110000 (1.10V).
+ * row (+40 units per MHz). Limits: freq <= 2600000 kHz, volt <= 150000 (1.50 V).
  */
 #define pr_fmt(fmt) "gpu_oc: " fmt
 #include <linux/module.h>
@@ -22,7 +23,7 @@
 #include <linux/printk.h>
 
 #define GPU_MAX_KHZ		2600000	/* POSDIV_2 PLL limit per the driver */
-#define GPU_MAX_VOLT		150000	/* 1.10 V, unit 10 uV */
+#define GPU_MAX_VOLT		150000	/* 1.50 V, unit 10 uV */
 #define GPU_VOLT_STEP		625	/* 6.25 mV */
 #define GPU_VOLT_PER_MHZ	40	/* 10 uV per MHz above the 1100MHz row */
 #define GPU_VSRAM_FIXED		75000	/* vsram floor, same as the driver */
