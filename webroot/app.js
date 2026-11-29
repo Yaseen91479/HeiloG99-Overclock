@@ -120,7 +120,7 @@ const gb1 = (kb) => (kb / 1048576).toFixed(1);
 const mbText = (kb) => Math.round(kb / 1024).toLocaleString('en-US') + ' MB';
 
 // ---------- saved settings (WebView storage + a file; the newer copy wins) ----------
-const defaults = { little: 2000, big: 2200, lock: false, gpuPos: 44, gpuHeld: null, zram: '', savedAt: 0 };
+const defaults = { little: 2000, big: 2200, lock: false, gpuPos: 1800, gpuHeld: null, zram: '', savedAt: 0 };
 let settings = { ...defaults };
 
 function loadLocal() {
@@ -148,7 +148,7 @@ let lastTouch = 0;
 
 function gpuStateText() {
   if (!live.gpuHeld) return 'Automatic';
-  return settings.gpuHeld !== null ? 'Holding ' + GPU_OPP_MHZ[settings.gpuHeld] + ' MHz' : 'Holding a manual value';
+  return settings.gpuHeld !== null ? 'Holding ' + settings.gpuPos + ' MHz' : 'Holding a manual value';
 }
 
 // ---------- polling: one small command per page ----------
@@ -239,7 +239,7 @@ function render(d) {
     const mhz = d.gpuKhz ? Math.round(d.gpuKhz / 1000) : (d.gpuHz ? Math.round(d.gpuHz / 1e6) : 0);
     setText('t-gpu', mhz ? mhz + ' MHz' : '--');
     setText('gpu-live', mhz ? String(mhz) : '--');
-    setW('bar-gpu', pct(mhz, 1100));
+    setW('bar-gpu', pct(mhz, 2500));
   });
   if (has.mem && d.mem.MemTotal) safe(() => {
     lastMem = d.mem;
@@ -604,9 +604,12 @@ $('cpu-restore').addEventListener('click', () => {
 
 // ---------- GPU ----------
 function updateGpuLabels() {
-  const s = 44 - Number($('gpu-slider').value);   // left = 390 MHz (OPP 44), right = 1100 MHz (OPP 0)
-  setText('gpu-val', GPU_OPP_MHZ[s] + ' MHz');
-  setText('gpu-hint', s <= 6 ? 'Loads gpu_oc first (voltage comes from the factory table).' : 'Stock frequency.');
+  const freq = Number($('gpu-slider').value);
+  setText('gpu-val', freq + ' MHz');
+  const warn = $('gpu-warn');
+  warn.hidden = freq <= 1800;
+  warn.textContent = 'Above 1800 MHz: not verified safe. The phone may freeze, reboot, or become unstable.';
+  setText('gpu-hint', 'Custom frequency is written to working OPP row 0. Voltage is calculated by gpu_oc.');
   renderChips();
 }
 bindSlider('gpu-slider',
@@ -617,7 +620,7 @@ async function gpuPin(idx) {
   await read('echo ' + idx + ' > ' + GPU_PROC + '/fix_target_opp_index');
   await sleep(600);
   const st = await read('grep GPU-OPP ' + GPU_PROC + '/gpufreq_status');
-  const m = st.match(/Index:\s*(\d+)/);
+  const m = st.match(/Index:\\s*(\\d+)/);
   if (!m || Number(m[1]) !== idx) throw new Error('GPU did not move to OPP ' + idx);
 }
 async function gpuUnpin() {
@@ -627,42 +630,33 @@ async function gpuUnpin() {
 }
 async function unloadGpu() {
   if (!(await moduleLoaded('gpu_oc'))) { await gpuUnpin().catch(() => {}); return; }
-  await gpuPin(GPU_SAFE_IDX);   // row 0 must not be in use while it is restored
+  await gpuPin(GPU_SAFE_IDX);
   const r = await exec(MOD_DIR + '/loader -r gpu_oc');
   if (!r || r.errno !== 0) throw new Error((r && r.stderr) || 'Could not unload gpu_oc');
   await gpuUnpin();
 }
 async function applyGpu() {
-  const s = 44 - Number($('gpu-slider').value);   // signed OPP index 0..44
-  if (s <= 6) {
-    const has = await read('test -f ' + MOD_DIR + '/gpu_oc.ko && echo ok || echo missing');
-    if (has !== 'ok') throw new Error('gpu_oc.ko is missing from ' + MOD_DIR);
-  }
+  const freq = Number($('gpu-slider').value);
+  if (!Number.isInteger(freq) || freq < 390 || freq > 2500) throw new Error('GPU frequency must be 390-2500 MHz');
+  const has = await read('test -f ' + MOD_DIR + '/gpu_oc.ko && echo ok || echo missing');
+  if (has !== 'ok') throw new Error('gpu_oc.ko is missing from ' + MOD_DIR);
   await unloadGpu();
-  if (s <= 6) {
-    await ensureLoaderExecutable();
-    await gpuPin(GPU_SAFE_IDX);
-    try {
-      const r = await exec(MOD_DIR + '/loader ' + MOD_DIR + '/gpu_oc.ko apply=1 sidx=' + s);
-      if (!r || r.errno !== 0) throw new Error((r && r.stderr) || 'gpu_oc load failed');
-      const top = await read('head -1 ' + GPU_PROC + '/gpu_working_opp_table');
-      const f = top.match(/freq:\s*(\d+)/);
-      if (!f || Number(f[1]) !== GPU_OPP_MHZ[s] * 1000) throw new Error('gpu_oc did not apply (got ' + (f ? f[1] : 'unknown') + ')');
-    } catch (error) {
-      await exec(MOD_DIR + '/loader -r gpu_oc').catch(() => {});
-      await gpuUnpin().catch(() => {});
-      throw error;
-    }
-    try {
-      await gpuPin(0);
-    } catch (error) {
-      await unloadGpu().catch(() => {});
-      throw error;
-    }
-  } else {
-    await gpuPin(s - 7);
+  await ensureLoaderExecutable();
+  await gpuPin(GPU_SAFE_IDX);
+  try {
+    const r = await exec(MOD_DIR + '/loader ' + MOD_DIR + '/gpu_oc.ko apply=1 freq_khz=' + (freq * 1000));
+    if (!r || r.errno !== 0) throw new Error((r && r.stderr) || 'gpu_oc load failed');
+    const top = await read('head -1 ' + GPU_PROC + '/gpu_working_opp_table');
+    const f = top.match(/freq:\\s*(\\d+)/);
+    if (!f || Number(f[1]) !== freq * 1000) throw new Error('GPU OPP row 0 was not updated to ' + freq + ' MHz');
+    await gpuPin(0);
+  } catch (error) {
+    await exec(MOD_DIR + '/loader -r gpu_oc').catch(() => {});
+    await gpuUnpin().catch(() => {});
+    throw error;
   }
-  settings.gpuHeld = s;
+  settings.gpuHeld = true;
+  settings.gpuPos = freq;
   saveSettings();
 }
 async function restoreGpu() {
@@ -675,8 +669,16 @@ async function syncGpu() {
   let fixed = '';
   try { fixed = await read('cat ' + GPU_PROC + '/fix_target_opp_index 2>/dev/null || true'); } catch (_) {}
   live.gpuHeld = fixed !== '' && !/disabled/i.test(fixed);
-  if (!live.gpuHeld && settings.gpuHeld !== null) { settings.gpuHeld = null; saveSettings(); }
-  if (live.gpuHeld && settings.gpuHeld !== null) settings.gpuPos = 44 - settings.gpuHeld;
+  if (live.gpuHeld) {
+    try {
+      const top = await read('head -1 ' + GPU_PROC + '/gpu_working_opp_table');
+      const f = top.match(/freq:\\s*(\\d+)/);
+      if (f) settings.gpuPos = Math.round(Number(f[1]) / 1000);
+    } catch (_) {}
+  } else if (settings.gpuHeld !== null) {
+    settings.gpuHeld = null;
+    saveSettings();
+  }
   $('gpu-slider').value = settings.gpuPos;
   updateGpuLabels();
 }
