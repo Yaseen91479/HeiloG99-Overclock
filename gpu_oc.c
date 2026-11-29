@@ -1,16 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * gpu_oc step 2: identify working/signed OPP tables of g_gpu and (optionally)
- * replace working[0] (1003MHz) with a signed row 0..6 (1100..1017MHz).
- * Default is dry-run. Everything is in memory only; unload restores it.
+ * gpu_oc: identify working/signed OPP tables of g_gpu and (optionally)
+ * replace working[0] (1003MHz) with a signed row 0..6 (1100..1017MHz), or with
+ * a custom row above 1100MHz. Default is dry-run. Everything is in memory
+ * only; unload restores it.
  *
- *   ./loader gpu_oc.ko a1=0xG_GPU_ADDR               (dry-run)
- *   ./loader gpu_oc.ko a1=0xG_GPU_ADDR apply=1 sidx=6
+ *   ./loader gpu_oc.ko                                      (dry-run)
+ *   ./loader gpu_oc.ko apply=1 sidx=6                       (signed row)
+ *   ./loader gpu_oc.ko apply=1 freq_khz=1200000             (custom, auto volt)
+ *   ./loader gpu_oc.ko apply=1 freq_khz=1400000 volt=93750  (custom, manual volt)
  *   ./loader -r gpu_oc
+ *
+ * Custom rows (freq_khz > 1100000) copy posdiv from signed row 0 and set
+ * vsram = vgpu (the driver's rule above 750 mV). volt is in 10 uV units and is
+ * rounded up to the 6.25 mV PMIC step; 0 = estimate from the signed 1100MHz
+ * row (+40 units per MHz). Limits: freq <= 1500000 kHz, volt <= 100000 (1.00V).
  */
 #define pr_fmt(fmt) "gpu_oc: " fmt
 #include <linux/module.h>
+#include <linux/kernel.h>
 #include <linux/printk.h>
+
+#define GPU_MAX_KHZ		1500000
+#define GPU_MAX_VOLT		100000	/* 1.00 V, unit 10 uV */
+#define GPU_VOLT_STEP		625	/* 6.25 mV */
+#define GPU_VOLT_PER_MHZ	40	/* 10 uV per MHz above the 1100MHz row */
+#define GPU_VSRAM_FIXED		75000	/* vsram floor, same as the driver */
 
 struct row {
 	u32 freq, volt, vsram, posdiv, margin, power;
@@ -19,11 +34,15 @@ struct row {
 static ulong a1;
 static bool apply;
 static uint sidx = 6;
+static ulong freq_khz;	/* custom top frequency, 0 = use sidx */
+static ulong volt_in;	/* custom voltage (10 uV units), 0 = auto */
 /* the loader always passes these; unused */
 static ulong a_get, a_put, a_qos, a_addn, a_remn;
 module_param(a1, ulong, 0444);
 module_param(apply, bool, 0444);
 module_param(sidx, uint, 0444);
+module_param(freq_khz, ulong, 0444);
+module_param_named(volt, volt_in, ulong, 0444);
 module_param(a_get, ulong, 0444);
 module_param(a_put, ulong, 0444);
 module_param(a_qos, ulong, 0444);
@@ -79,6 +98,38 @@ static int __init g_init(void)
 		pr_err("refusing: tables not identified or bad sidx\n");
 		return 0;
 	}
+
+	if (freq_khz) {
+		ulong base_f = st[0].freq, base_v = st[0].volt;
+		ulong v = volt_in, vs;
+
+		if (freq_khz <= base_f || freq_khz > GPU_MAX_KHZ) {
+			pr_err("refusing: freq_khz %lu not in %lu..%u\n",
+			       freq_khz, base_f + 1, GPU_MAX_KHZ);
+			return 0;
+		}
+		if (!v)
+			v = base_v + (freq_khz - base_f) / 1000 * GPU_VOLT_PER_MHZ;
+		/* 625 is not a power of 2: roundup(), not round_up() */
+		v = roundup(v, (ulong)GPU_VOLT_STEP);
+		if (v < base_v || v > GPU_MAX_VOLT) {
+			pr_err("refusing: volt %lu not in %lu..%u\n",
+			       v, base_v, GPU_MAX_VOLT);
+			return 0;
+		}
+		vs = v > GPU_VSRAM_FIXED ? v : GPU_VSRAM_FIXED;
+		orig = wt[0];
+		/* voltage first, frequency last */
+		WRITE_ONCE(wt[0].volt, v);
+		WRITE_ONCE(wt[0].vsram, vs);
+		WRITE_ONCE(wt[0].posdiv, st[0].posdiv);
+		WRITE_ONCE(wt[0].freq, freq_khz);
+		applied = true;
+		pr_info("working[0]: %u/%u -> %lu/%lu (vsram %lu)\n",
+			orig.freq, orig.volt, freq_khz, v, vs);
+		return 0;
+	}
+
 	if (st[sidx].freq < 1017000 || st[sidx].freq > 1100000 ||
 	    st[sidx].volt < 77500 || st[sidx].volt > 81250) {
 		pr_err("refusing: signed row %u looks wrong\n", sidx);
