@@ -4,3 +4,4 @@ version=0.1.0
 versionCode=1
 author=Yaseen91479
 description=KernelSU WebUI dashboard for Helio G99 CPU and GPU monitoring.
+updateJson=https://github.com/Yaseen91479/HeiloG99-Overclock/releases/download/update/update.json
