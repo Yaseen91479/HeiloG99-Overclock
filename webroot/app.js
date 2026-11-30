@@ -244,16 +244,26 @@ function drawGpuGraph() {
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const top = Math.ceil(Math.max(1100, gpuStat.peak) / 100) * 100;
-  setText('gpu-scale-max', top + ' MHz');
-  if (gpuHist.length < 2) return;
+  if (gpuHist.length < 2) {
+    setText('gpu-scale-min', '--');
+    setText('gpu-scale-max', '--');
+    return;
+  }
+  let lo = Math.min(...gpuHist);
+  let hi = Math.max(...gpuHist);
+  if (hi - lo < 100) { const mid = (hi + lo) / 2; lo = mid - 50; hi = mid + 50; }
+  lo = Math.floor(lo / 50) * 50;
+  hi = Math.ceil(hi / 50) * 50;
+  setText('gpu-scale-min', lo + ' MHz');
+  setText('gpu-scale-max', hi + ' MHz');
   const offset = 60 - gpuHist.length;
   ctx.strokeStyle = '#58a6ff';
   ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
   ctx.beginPath();
   gpuHist.forEach((v, i) => {
     const x = ((offset + i) / 59) * w;
-    const y = h - 4 - (v / top) * (h - 8);
+    const y = h - 6 - ((v - lo) / (hi - lo)) * (h - 12);
     if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
   });
   ctx.stroke();
