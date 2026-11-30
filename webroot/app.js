@@ -1,5 +1,5 @@
 // Helio G99 Control - KernelSU WebUI (v4)
-const APP_VERSION = 'v9';
+const APP_VERSION = 'v10';
 
 // ---------- KernelSU bridge ----------
 // ksu.exec is synchronous: the whole page freezes while the command runs.
@@ -109,6 +109,7 @@ const LS_KEY = 'heilog99.settings.v2';
 const SNAP_KEY = 'heilog99.snapshot.v2';
 const GPU_PROC = '/proc/gpufreqv2';
 const GPU_SAFE_IDX = 20;            // stock working row, never touched by gpu_oc
+const GPU_SAFE_MAX = 1700;          // highest GPU frequency verified stable on my phone (MHz)
 const LITTLE_WARN = 2400;           // above this: warning + confirm tap (MHz)
 const BIG_WARN = 2500;
 const MAX_STEP_KHZ = 800000;        // must match MAX_STEP_KHZ in cpu_oc.c
@@ -120,7 +121,7 @@ const gb1 = (kb) => (kb / 1048576).toFixed(1);
 const mbText = (kb) => Math.round(kb / 1024).toLocaleString('en-US') + ' MB';
 
 // ---------- saved settings (WebView storage + a file; the newer copy wins) ----------
-const defaults = { little: 2000, big: 2200, lock: false, gpuPos: 1800, gpuHeld: null, zram: '', savedAt: 0 };
+const defaults = { little: 2000, big: 2200, lock: false, gpuPos: GPU_SAFE_MAX, gpuHeld: null, zram: '', savedAt: 0 };
 let settings = { ...defaults };
 
 function loadLocal() {
@@ -661,18 +662,28 @@ $('cpu-restore').addEventListener('click', () => {
 });
 
 // ---------- GPU ----------
+let gpuArmed = false;
+let gpuArmTimer = null;
+
+function disarmGpu() {
+  gpuArmed = false;
+  clearTimeout(gpuArmTimer);
+  const b = $('gpu-apply');
+  b.textContent = 'Apply';
+  b.classList.remove('armed');
+}
 function updateGpuLabels() {
   const freq = Number($('gpu-slider').value);
   setText('gpu-val', freq + ' MHz');
   setText('gpu-target', freq + ' MHz');
   const warn = $('gpu-warn');
-  warn.hidden = freq <= 1800;
-  warn.textContent = 'Above 1800 MHz: not verified safe. The phone may freeze, reboot, or become unstable.';
+  warn.hidden = freq <= GPU_SAFE_MAX;
+  warn.textContent = 'Above ' + GPU_SAFE_MAX + ' MHz: not verified safe. The phone may freeze, reboot, or become unstable.';
   setText('gpu-hint', 'Custom frequency is written to working OPP row 0. Voltage is calculated by gpu_oc.');
   renderChips();
 }
 bindSlider('gpu-slider',
-  () => { settings.gpuPos = Number($('gpu-slider').value); updateGpuLabels(); },
+  () => { settings.gpuPos = Number($('gpu-slider').value); updateGpuLabels(); disarmGpu(); },
   saveSettings);
 
 async function gpuPin(idx) {
@@ -742,14 +753,31 @@ async function syncGpu() {
   updateGpuLabels();
 }
 
-$('gpu-apply').addEventListener('click', () => runAction({
-  status: 'gpu-status', buttons: ['gpu-apply', 'gpu-restore'], press: 'gpu-apply', working: 'Applying…',
-  fn: applyGpu, done: 'Applied', after: syncGpu
-}));
-$('gpu-restore').addEventListener('click', () => runAction({
-  status: 'gpu-status', buttons: ['gpu-apply', 'gpu-restore'], press: 'gpu-restore', working: 'Restoring…',
-  fn: restoreGpu, done: 'Back to automatic', after: syncGpu
-}));
+$('gpu-apply').addEventListener('click', () => {
+  if (busy) return;
+  const freq = Number($('gpu-slider').value);
+  if (freq > GPU_SAFE_MAX && !gpuArmed) {
+    gpuArmed = true;
+    $('gpu-apply').textContent = 'Tap again to confirm';
+    $('gpu-apply').classList.add('armed');
+    setStatus('gpu-status', 'Above ' + GPU_SAFE_MAX + ' MHz: the phone may freeze or reboot.', '');
+    tick(15);
+    gpuArmTimer = setTimeout(disarmGpu, 5000);
+    return;
+  }
+  disarmGpu();
+  runAction({
+    status: 'gpu-status', buttons: ['gpu-apply', 'gpu-restore'], press: 'gpu-apply', working: 'Applying…',
+    fn: applyGpu, done: 'Applied', after: syncGpu
+  });
+});
+$('gpu-restore').addEventListener('click', () => {
+  disarmGpu();
+  runAction({
+    status: 'gpu-status', buttons: ['gpu-apply', 'gpu-restore'], press: 'gpu-restore', working: 'Restoring…',
+    fn: restoreGpu, done: 'Back to automatic', after: syncGpu
+  });
+});
 
 // ---------- ZRAM algorithm (runtime only, resets on reboot) ----------
 const ZRAM_SH = '/data/adb/heilog99-zram.sh';
