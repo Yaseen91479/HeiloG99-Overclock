@@ -8,7 +8,7 @@ A personal KernelSU module with a small WebUI for the **MediaTek Helio G99 (MT67
 
 - **Live readings:** per-core CPU frequency, GPU frequency, RAM / ZRAM usage and temperature sensors.
 - **CPU control (`cpu_oc`):** raises the maximum frequency of the little and big clusters, up to 400 MHz above stock. It changes the **frequency only**. It does not change the voltage.
-- **GPU control (`gpu_oc`):** unlocks the top GPU rows (1017-1100 MHz) that the driver hides on this chip and holds the GPU at the frequency you choose. These rows and their voltages come from the factory table. Nothing is invented.
+- **GPU control (`gpu_oc`):** unlocks the top GPU rows (1017-1100 MHz) that the driver hides on this chip and holds the GPU at the frequency you choose. These rows and their voltages come from the factory table. Nothing is invented. It can also set a custom frequency above 1100 MHz (`freq_khz`) with an automatically estimated voltage. Those custom rows are **not** factory values.
 - **ZRAM algorithm switch:** change between LZ4, LZO-RLE and ZSTD with a free-RAM check and automatic rollback.
 - Everything is **runtime only**. A reboot restores stock behavior. The WebUI also has Restore stock buttons.
 
@@ -36,6 +36,7 @@ Anything else is untested. Please do not use it on other phones.
 - **Use at your own risk.** Overclocking goes beyond the manufacturer's specifications. It can cause freezes, reboots, bootloops, data loss, overheating, faster battery wear, hardware damage and a voided warranty.
 - **I am not responsible for any problem that happens to your device or data** as a result of using this project, its code, its builds or its instructions.
 - The CPU values I use (little 2400 MHz, big 2500 MHz) are personal test values. Your phone may freeze, become unstable or reboot when running at high frequencies. These values are not verified safe and may not be stable on your chip.
+- The highest GPU frequency I reached on my phone is **1800 MHz** (automatic voltage). Above that my phone freezes. This is also a personal test value, not verified safe, and it may not work on your chip.
 - This code writes to kernel memory and hardware tables. Back up your boot images before trying anything.
 
 ## Support
