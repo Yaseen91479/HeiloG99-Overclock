@@ -113,6 +113,11 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:12px 0 4px}
 .row{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
 .row:first-child{border-top:0}
 .row .k{color:var(--muted)}
+
+.gpu-top{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
+.gpu-load{font-size:30px;font-weight:650;margin:0;font-variant-numeric:tabular-nums;text-align:right}
+#gpu-graph{width:100%;height:140px;display:block;background:var(--card2);border-radius:12px;border:1px solid var(--line)}
+.gpu-scale{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;margin-top:6px;font-variant-numeric:tabular-nums}
 </style>
  <link rel="stylesheet" href="/internal/insets.css">
 </head>
@@ -175,9 +180,28 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:12px 0 4px}
 
 <section id="page-gpu" class="page">
   <div class="head"><button class="back" type="button" data-go="home" aria-label="Back">‹</button><h2>GPU</h2></div>
-  <p class="label">Current frequency</p>
-  <p class="hero"><span id="gpu-live">--</span><small>MHz</small></p>
+  <div class="gpu-top">
+    <div>
+      <p class="label">Live frequency</p>
+      <p class="hero"><span id="gpu-live">--</span><small>MHz</small></p>
+    </div>
+    <div>
+      <p class="label" style="text-align:right">Load</p>
+      <p class="gpu-load" id="gpu-load">--</p>
+    </div>
+  </div>
   <p class="state" id="gpu-state">--</p>
+  <div class="stats" style="margin-top:16px">
+    <div class="stat"><span>Peak (session)</span><b id="gpu-peak">--</b></div>
+    <div class="stat"><span>Average (session)</span><b id="gpu-avg">--</b></div>
+    <div class="stat"><span>Target</span><b id="gpu-target">--</b></div>
+    <div class="stat"><span>Samples</span><b id="gpu-samples">0</b></div>
+  </div>
+  <div class="card">
+    <h3>Frequency over time (last ~90 s)</h3>
+    <canvas id="gpu-graph"></canvas>
+    <div class="gpu-scale"><span>0</span><span id="gpu-scale-max">--</span></div>
+  </div>
   <div class="card">
     <h3>Frequency</h3>
     <div class="slider-row"><span>Target</span><b id="gpu-val">--</b></div>
@@ -224,6 +248,6 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:12px 0 4px}
 </section>
 
 </main>
-<script src="./app.js?v=10"></script>
+<script src="./app.js?v=11"></script>
 </body>
 </html>
