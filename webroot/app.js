@@ -1,5 +1,5 @@
 // Helio G99 Control - KernelSU WebUI (v4)
-const APP_VERSION = 'v8';
+const APP_VERSION = 'v9';
 
 // ---------- KernelSU bridge ----------
 // ksu.exec is synchronous: the whole page freezes while the command runs.
@@ -154,7 +154,7 @@ function gpuStateText() {
 // ---------- polling: one small command per page ----------
 const SEC = {
   cpu: 'echo @cpu; grep -H . /sys/devices/system/cpu/cpu[0-7]/cpufreq/cpuinfo_cur_freq /sys/devices/system/cpu/cpu[0-7]/cpufreq/scaling_cur_freq 2>/dev/null',
-  gpu: 'echo @gpu; echo "G $(grep -m1 GPU-OPP ' + GPU_PROC + '/gpufreq_status 2>/dev/null)"; D=$(cat /sys/class/devfreq/13000000.mali/cur_freq 2>/dev/null); [ -n "$D" ] || D=$(cat /sys/class/devfreq/13000000.mali/scaling_cur_freq 2>/dev/null); echo "D $D"',
+  gpu: 'echo @gpu; echo "G $(grep -m1 GPU-OPP ' + GPU_PROC + '/gpufreq_status 2>/dev/null)"; D=$(cat /sys/class/devfreq/13000000.mali/cur_freq 2>/dev/null); [ -n "$D" ] || D=$(cat /sys/class/devfreq/13000000.mali/scaling_cur_freq 2>/dev/null); echo "D $D"; echo "L $(cat /sys/class/devfreq/13000000.mali/load 2>/dev/null)"',
   mem: "echo @mem; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo",
   temp: 'echo @temp; grep -H . /sys/class/thermal/thermal_zone*/temp /sys/class/thermal/thermal_zone*/type 2>/dev/null; echo "B $(cat /sys/class/power_supply/battery/temp 2>/dev/null)"',
   state: 'echo @state; ' +
@@ -172,7 +172,7 @@ const PAGE_SECS = {
 const pollCmd = (p) => PAGE_SECS[p].map((s) => SEC[s]).join('\n') + '\ntrue';
 
 function parse(raw) {
-  const d = { has: {}, cores: new Array(8).fill(0), gpuKhz: 0, gpuHz: 0, mem: {}, temps: [], state: {} };
+  const d = { has: {}, cores: new Array(8).fill(0), gpuKhz: 0, gpuHz: 0, gpuLoad: null, mem: {}, temps: [], state: {} };
   const info = [];
   const scal = [];
   const zone = {};
@@ -188,6 +188,8 @@ function parse(raw) {
       if (m) d.gpuKhz = Number(m[1]);
       m = line.match(/^D\s+(\d+)/);
       if (m) d.gpuHz = Number(m[1]);
+      m = line.match(/^L\s+([\d.]+)/);
+      if (m) d.gpuLoad = Number(m[1]);
     } else if (sec === 'mem') {
       m = line.match(/^(\w+):\s+(\d+)/);
       if (m) d.mem[m[1]] = Number(m[2]);
@@ -210,6 +212,51 @@ function parse(raw) {
     if (t > 1000 && t < 150000) d.temps.push({ name: z.type || 'sensor', c: t / 1000 });
   });
   return d;
+}
+
+const gpuHist = [];
+const gpuStat = { peak: 0, sum: 0, n: 0 };
+function recordGpu(mhz, load) {
+  if (!mhz) return;
+  gpuHist.push(mhz);
+  if (gpuHist.length > 60) gpuHist.shift();
+  gpuStat.peak = Math.max(gpuStat.peak, mhz);
+  gpuStat.sum += mhz;
+  gpuStat.n++;
+  setText('gpu-peak', gpuStat.peak + ' MHz');
+  setText('gpu-avg', Math.round(gpuStat.sum / gpuStat.n) + ' MHz');
+  setText('gpu-samples', String(gpuStat.n));
+  const l = Number.isFinite(load) ? Math.min(100, Math.max(0, load)) : null;
+  setText('gpu-load', l === null ? '--' : Math.round(l) + '%');
+  drawGpuGraph();
+}
+function drawGpuGraph() {
+  const c = $('gpu-graph');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth;
+  const h = c.clientHeight;
+  if (!w || !h) return;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const top = Math.ceil(Math.max(1100, gpuStat.peak) / 100) * 100;
+  setText('gpu-scale-max', top + ' MHz');
+  if (gpuHist.length < 2) return;
+  const offset = 60 - gpuHist.length;
+  ctx.strokeStyle = '#58a6ff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  gpuHist.forEach((v, i) => {
+    const x = ((offset + i) / 59) * w;
+    const y = h - 4 - (v / top) * (h - 8);
+    if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+  });
+  ctx.stroke();
 }
 
 function renderChips() {
@@ -240,6 +287,7 @@ function render(d) {
     setText('t-gpu', mhz ? mhz + ' MHz' : '--');
     setText('gpu-live', mhz ? String(mhz) : '--');
     setW('bar-gpu', pct(mhz, 2500));
+    recordGpu(mhz, d.gpuLoad);
   });
   if (has.mem && d.mem.MemTotal) safe(() => {
     lastMem = d.mem;
@@ -606,6 +654,7 @@ $('cpu-restore').addEventListener('click', () => {
 function updateGpuLabels() {
   const freq = Number($('gpu-slider').value);
   setText('gpu-val', freq + ' MHz');
+  setText('gpu-target', freq + ' MHz');
   const warn = $('gpu-warn');
   warn.hidden = freq <= 1800;
   warn.textContent = 'Above 1800 MHz: not verified safe. The phone may freeze, reboot, or become unstable.';
