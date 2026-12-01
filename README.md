@@ -6,10 +6,10 @@ A personal KernelSU module with a small WebUI for the **MediaTek Helio G99 (MT67
 
 ## What it does
 
-- **Live readings:** per-core CPU frequency, GPU frequency and load, RAM / ZRAM usage and temperature sensors.
+- **Live readings:** per-core CPU frequency, GPU frequency, RAM / ZRAM usage and temperature sensors.
 - **CPU control (`cpu_oc`):** raises the maximum frequency of the little and big clusters, up to 400 MHz above stock. It changes the **frequency only**. It does not change the voltage.
 - **GPU control (`gpu_oc`):** unlocks the top GPU rows (1017-1100 MHz) that the driver hides on this chip and holds the GPU at the frequency you choose. These rows and their voltages come from the factory table. Nothing is invented. It can also set a custom frequency above 1100 MHz (`freq_khz`) with an automatically estimated voltage. Those custom rows are **not** factory values.
-- **GPU statistics:** live frequency, GPU load, session peak and average, and a frequency-over-time graph.
+- **GPU frequency graph:** the live GPU frequency with a labelled MHz axis, shown over the last minute.
 - **ZRAM algorithm switch:** change between LZ4, LZO-RLE and ZSTD with a free-RAM check and automatic rollback.
 - Everything is **runtime only**. A reboot restores stock behavior. The WebUI also has Restore stock buttons.
 
@@ -34,11 +34,10 @@ Anything else is untested. Please do not use it on other phones.
 
 ## GPU limits on my phone
 
-- **1700 MHz:** My current daily-use frequency. This is the frequency I personally use.
-- **1800 MHz:** Games start stuttering and become unstable under load.
-- **Above 1800 MHz:** The phone restarts under load.
+- **1700 MHz:** my current safe limit (automatic voltage). The WebUI asks for a second tap before applying anything above this value.
+- **1800 MHz:** the phone froze and rebooted repeatedly under load. This is not safe on my device.
 
-These are personal test results, not verified safe limits. Even 1700 MHz is an overclock beyond the manufacturer's specifications, and stability may vary between chips and devices.
+These are personal test results, not verified safe values. Your chip may behave differently, even at 1700 MHz.
 
 ## Disclaimer
 
