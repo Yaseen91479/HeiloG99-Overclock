@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * cpu_oc - experimental CPU max-frequency raise for MT6789 (Helio G99), Galaxy A07.
- * UNTESTED. Default is dry-run (apply=0): it only prints what it finds to dmesg.
+ * Default is dry-run (apply=0): it only prints what it finds to dmesg.
  *
  * Params:
  *   apply=1          really change things (default 0 = dump only)
@@ -10,6 +10,11 @@
  *   little_dv=N      extra voltage for the raised little row, unit = 10 uV
  *                    (625 = 6.25 mV step, 5000 = +50 mV). 0 = unchanged.
  *   big_dv=N         same for the big cluster
+ *   test_cpu=N       voltage test: which cluster (0 = little, 6 = big)
+ *   test_mhz=N       voltage test: LUT row to change, must be BELOW the stock max
+ *                    (e.g. 725). Needs apply=1
+ *   test_dv=N        voltage test: extra voltage for that row, unit = 10 uV
+ *                    (5000 = +50 mV, max 6250). Restored when the module is removed
  *   a_get/a_put/a_qos  kernel symbol addresses, filled in by the loader
  *
  * LUT row format (32 bit):
@@ -33,13 +38,15 @@
 #define LUT_VOLT_SHIFT	12
 #define LUT_VOLT_MASK	0x1ffffU	/* bits 28:12, unit 10 uV */
 #define VOLT_STEP	625		/* 6.25 mV */
-#define MAX_DV		20000		/* safety: at most +100 mV */
-#define MAX_VOLT	200000		/* safety: never above 1.00 V */
+#define MAX_DV		10000		/* safety: at most +100 mV (unit 10 uV) */
+#define MAX_VOLT	95000		/* safety: never above 950 mV (unit 10 uV) */
+#define MAX_TEST_DV	6250		/* voltage test: at most +62.5 mV */
 #define MAX_REQ		16
 #define MAX_STEP_KHZ	800000		/* safety: refuse bigger jumps */
 
 static bool apply;
 static ulong little_khz, big_khz, little_dv, big_dv;
+static ulong test_cpu, test_mhz, test_dv;
 static ulong a_get, a_put, a_qos, a_addn, a_remn;
 static uint resets;		/* how many times something lowered a request back */
 module_param(resets, uint, 0444);
@@ -48,6 +55,9 @@ module_param(little_khz, ulong, 0444);
 module_param(big_khz, ulong, 0444);
 module_param(little_dv, ulong, 0444);
 module_param(big_dv, ulong, 0444);
+module_param(test_cpu, ulong, 0444);
+module_param(test_mhz, ulong, 0444);
+module_param(test_dv, ulong, 0444);
 module_param(a_get, ulong, 0444);
 module_param(a_put, ulong, 0444);
 module_param(a_qos, ulong, 0444);
@@ -73,14 +83,16 @@ struct dom {
 	unsigned int old_khz;
 	int lut_row;
 	u32 lut_orig;
+	int tst_row;		/* voltage-test row, -1 = none */
+	u32 tst_orig;
 	bool applied;
 	bool nb_on;
 	struct notifier_block nb;
 };
 
 static struct dom doms[2] = {
-	{ .cpu = 0, .lut_pa = 0x11bc10, .new_khz = &little_khz, .dv = &little_dv, .lut_row = -1 },
-	{ .cpu = 6, .lut_pa = 0x11bd30, .new_khz = &big_khz,    .dv = &big_dv,    .lut_row = -1 },
+	{ .cpu = 0, .lut_pa = 0x11bc10, .new_khz = &little_khz, .dv = &little_dv, .lut_row = -1, .tst_row = -1 },
+	{ .cpu = 6, .lut_pa = 0x11bd30, .new_khz = &big_khz,    .dv = &big_dv,    .lut_row = -1, .tst_row = -1 },
 };
 
 /* NOTE: walks the QoS list without the (private) pm_qos lock. Racy but short. */
@@ -140,6 +152,48 @@ static int oc_notify(struct notifier_block *nb, unsigned long val, void *data)
 	return NOTIFY_OK;
 }
 
+/* Voltage test: raise the voltage of one stock LUT row (below the stock max)
+ * to see whether the LUT really drives the regulator. Restored on exit. */
+static void test_row(struct dom *d)
+{
+	ulong dv = roundup(test_dv, (ulong)VOLT_STEP);
+	int i;
+
+	if (!dv || dv > MAX_TEST_DV) {
+		pr_err("cpu%d: test_dv=%lu refused (1..%d)\n",
+		       d->cpu, test_dv, MAX_TEST_DV);
+		return;
+	}
+	if (test_mhz * 1000 >= d->old_khz) {
+		pr_err("cpu%d: test_mhz=%lu must be below the stock max (%u kHz)\n",
+		       d->cpu, test_mhz, d->old_khz);
+		return;
+	}
+	for (i = 0; i < LUT_ROWS; i++) {
+		u32 v = readl(d->lut + i * 4);
+
+		if ((v & LUT_FREQ_MASK) == test_mhz) {
+			u32 volt = (v >> LUT_VOLT_SHIFT) & LUT_VOLT_MASK;
+			u32 nv;
+
+			if (volt + dv > MAX_VOLT) {
+				pr_err("cpu%d: test row volt %u + %lu is above the limit\n",
+				       d->cpu, volt, dv);
+				return;
+			}
+			nv = (v & ~(LUT_VOLT_MASK << LUT_VOLT_SHIFT)) |
+			     ((volt + dv) << LUT_VOLT_SHIFT);
+			d->tst_row = i;
+			d->tst_orig = v;
+			writel(nv, d->lut + i * 4);
+			pr_info("cpu%d: test row %d (%lu MHz) %08x -> %08x (volt %u -> %lu)\n",
+				d->cpu, i, test_mhz, v, nv, volt, volt + dv);
+			return;
+		}
+	}
+	pr_err("cpu%d: no LUT row with %lu MHz\n", d->cpu, test_mhz);
+}
+
 static int dom_setup(struct dom *d)
 {
 	struct cpufreq_policy *p = p_get(d->cpu);
@@ -170,6 +224,9 @@ static int dom_setup(struct dom *d)
 				readl(d->lut + i * 4) & LUT_FREQ_MASK);
 	}
 	collect(p, d->old_khz, tmp, true);
+
+	if (apply && test_mhz && d->cpu == (int)test_cpu && d->lut)
+		test_row(d);
 
 	if (!apply || !newk)
 		return 0;
@@ -232,6 +289,8 @@ static void dom_restore(struct dom *d)
 		if (d->lut && d->lut_row >= 0)
 			writel(d->lut_orig, d->lut + d->lut_row * 4);
 	}
+	if (d->lut && d->tst_row >= 0)
+		writel(d->tst_orig, d->lut + d->tst_row * 4);
 	if (d->lut)
 		iounmap(d->lut);
 	p_put(d->pol);
@@ -254,8 +313,9 @@ static int __init oc_init(void)
 	}
 	INIT_WORK(&fix_work, fix_fn);
 
-	pr_info("apply=%d little=%lu big=%lu little_dv=%lu big_dv=%lu\n",
-		apply, little_khz, big_khz, little_dv, big_dv);
+	pr_info("apply=%d little=%lu big=%lu little_dv=%lu big_dv=%lu test_cpu=%lu test_mhz=%lu test_dv=%lu\n",
+		apply, little_khz, big_khz, little_dv, big_dv,
+		test_cpu, test_mhz, test_dv);
 	for (i = 0; i < 2; i++)
 		dom_setup(&doms[i]);
 	return 0;
