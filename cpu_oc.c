@@ -15,6 +15,9 @@
  *                    (e.g. 725). Needs apply=1
  *   test_dv=N        voltage test: extra voltage for that row, unit = 10 uV
  *                    (5000 = +50 mV, max 6250). Restored when the module is removed
+ *   dump_pa=N        read-only: print the non-zero 32-byte lines of a physical range
+ *   dump_len=N       length of that range in bytes (max 0x40000). ONLY use ranges
+ *                    listed in /proc/iomem, a bad address can hang the phone
  *   a_get/a_put/a_qos  kernel symbol addresses, filled in by the loader
  *
  * LUT row format (32 bit):
@@ -41,12 +44,14 @@
 #define MAX_DV		10000		/* safety: at most +100 mV (unit 10 uV) */
 #define MAX_VOLT	95000		/* safety: never above 950 mV (unit 10 uV) */
 #define MAX_TEST_DV	6250		/* voltage test: at most +62.5 mV */
+#define MAX_DUMP	0x40000		/* dump: at most 256 KiB */
 #define MAX_REQ		16
 #define MAX_STEP_KHZ	800000		/* safety: refuse bigger jumps */
 
 static bool apply;
 static ulong little_khz, big_khz, little_dv, big_dv;
 static ulong test_cpu, test_mhz, test_dv;
+static ulong dump_pa, dump_len;
 static ulong a_get, a_put, a_qos, a_addn, a_remn;
 static uint resets;		/* how many times something lowered a request back */
 module_param(resets, uint, 0444);
@@ -58,6 +63,8 @@ module_param(big_dv, ulong, 0444);
 module_param(test_cpu, ulong, 0444);
 module_param(test_mhz, ulong, 0444);
 module_param(test_dv, ulong, 0444);
+module_param(dump_pa, ulong, 0444);
+module_param(dump_len, ulong, 0444);
 module_param(a_get, ulong, 0444);
 module_param(a_put, ulong, 0444);
 module_param(a_qos, ulong, 0444);
@@ -94,6 +101,39 @@ static struct dom doms[2] = {
 	{ .cpu = 0, .lut_pa = 0x11bc10, .new_khz = &little_khz, .dv = &little_dv, .lut_row = -1, .tst_row = -1 },
 	{ .cpu = 6, .lut_pa = 0x11bd30, .new_khz = &big_khz,    .dv = &big_dv,    .lut_row = -1, .tst_row = -1 },
 };
+
+/* Read-only physical range dump: only lines with at least one non-zero word. */
+static void do_dump(void)
+{
+	void __iomem *p;
+	ulong len = dump_len, off;
+
+	if (!dump_pa || !len)
+		return;
+	if (len > MAX_DUMP)
+		len = MAX_DUMP;
+	p = ioremap(dump_pa, len);
+	if (!p) {
+		pr_err("dump: ioremap(%lx, %lx) failed\n", dump_pa, len);
+		return;
+	}
+	for (off = 0; off + 32 <= len; off += 32) {
+		u32 w[8];
+		int i, nz = 0;
+
+		for (i = 0; i < 8; i++) {
+			w[i] = readl(p + off + i * 4);
+			if (w[i])
+				nz = 1;
+		}
+		if (nz)
+			pr_info("dump %08lx: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+				dump_pa + off, w[0], w[1], w[2], w[3],
+				w[4], w[5], w[6], w[7]);
+	}
+	iounmap(p);
+	pr_info("dump: done, %lx bytes at %lx\n", len, dump_pa);
+}
 
 /* NOTE: walks the QoS list without the (private) pm_qos lock. Racy but short. */
 static int collect(struct cpufreq_policy *p, s32 prio,
@@ -313,9 +353,10 @@ static int __init oc_init(void)
 	}
 	INIT_WORK(&fix_work, fix_fn);
 
-	pr_info("apply=%d little=%lu big=%lu little_dv=%lu big_dv=%lu test_cpu=%lu test_mhz=%lu test_dv=%lu\n",
+	pr_info("apply=%d little=%lu big=%lu little_dv=%lu big_dv=%lu test_cpu=%lu test_mhz=%lu test_dv=%lu dump_pa=%lx dump_len=%lx\n",
 		apply, little_khz, big_khz, little_dv, big_dv,
-		test_cpu, test_mhz, test_dv);
+		test_cpu, test_mhz, test_dv, dump_pa, dump_len);
+	do_dump();
 	for (i = 0; i < 2; i++)
 		dom_setup(&doms[i]);
 	return 0;
