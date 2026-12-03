@@ -16,8 +16,10 @@
  *   test_dv=N        voltage test: extra voltage for that row, unit = 10 uV
  *                    (5000 = +50 mV, max 6250). Restored when the module is removed
  *   dump_pa=N        read-only: print the non-zero 32-byte lines of a physical range
- *   dump_len=N       length of that range in bytes (max 0x40000). ONLY use ranges
- *                    listed in /proc/iomem, a bad address can hang the phone
+ *   dump_len=N       length of that range in bytes (max 0x40000)
+ *   poke_pa=A,B      write one byte at up to 2 physical addresses INSIDE the mcupm
+ *   poke_val=X,Y     SRAM (0x0c540000..0x0c55ffff) with the values X,Y (0..255).
+ *                    Needs apply=1. The old bytes are restored when the module is removed
  *   a_get/a_put/a_qos  kernel symbol addresses, filled in by the loader
  *
  * LUT row format (32 bit):
@@ -45,6 +47,8 @@
 #define MAX_VOLT	95000		/* safety: never above 950 mV (unit 10 uV) */
 #define MAX_TEST_DV	6250		/* voltage test: at most +62.5 mV */
 #define MAX_DUMP	0x40000		/* dump: at most 256 KiB */
+#define SRAM_BASE	0x0c540000UL	/* mcupm SRAM, AP view */
+#define SRAM_SIZE	0x20000UL
 #define MAX_REQ		16
 #define MAX_STEP_KHZ	800000		/* safety: refuse bigger jumps */
 
@@ -52,6 +56,8 @@ static bool apply;
 static ulong little_khz, big_khz, little_dv, big_dv;
 static ulong test_cpu, test_mhz, test_dv;
 static ulong dump_pa, dump_len;
+static ulong poke_pa[2], poke_val[2];
+static int npoke_pa, npoke_val;
 static ulong a_get, a_put, a_qos, a_addn, a_remn;
 static uint resets;		/* how many times something lowered a request back */
 module_param(resets, uint, 0444);
@@ -65,6 +71,8 @@ module_param(test_mhz, ulong, 0444);
 module_param(test_dv, ulong, 0444);
 module_param(dump_pa, ulong, 0444);
 module_param(dump_len, ulong, 0444);
+module_param_array(poke_pa, ulong, &npoke_pa, 0444);
+module_param_array(poke_val, ulong, &npoke_val, 0444);
 module_param(a_get, ulong, 0444);
 module_param(a_put, ulong, 0444);
 module_param(a_qos, ulong, 0444);
@@ -133,6 +141,68 @@ static void do_dump(void)
 	}
 	iounmap(p);
 	pr_info("dump: done, %lx bytes at %lx\n", len, dump_pa);
+}
+
+/* Byte poke inside the mcupm SRAM, done as a 32-bit read-modify-write. */
+static void __iomem *sram_map;
+static u8 poke_old[2];
+static bool poke_on[2];
+
+static u8 poke8(ulong off, u8 val)
+{
+	ulong wo = off & ~3UL;
+	u32 sh = (off & 3) * 8;
+	u32 w = readl(sram_map + wo);
+	u8 old = (w >> sh) & 0xff;
+
+	w = (w & ~(0xffU << sh)) | ((u32)val << sh);
+	writel(w, sram_map + wo);
+	return old;
+}
+
+static void do_poke(void)
+{
+	int i;
+
+	if (!apply)
+		return;
+	for (i = 0; i < 2; i++) {
+		if (!poke_pa[i])
+			continue;
+		if (poke_pa[i] < SRAM_BASE || poke_pa[i] >= SRAM_BASE + SRAM_SIZE ||
+		    poke_val[i] > 0xff) {
+			pr_err("poke %d: refused pa=%lx val=%lu\n",
+			       i, poke_pa[i], poke_val[i]);
+			continue;
+		}
+		if (!sram_map) {
+			sram_map = ioremap(SRAM_BASE, SRAM_SIZE);
+			if (!sram_map) {
+				pr_err("poke: ioremap failed\n");
+				return;
+			}
+		}
+		poke_old[i] = poke8(poke_pa[i] - SRAM_BASE, poke_val[i]);
+		poke_on[i] = true;
+		pr_info("poke %d: %lx %u -> %lu\n",
+			i, poke_pa[i], poke_old[i], poke_val[i]);
+	}
+}
+
+static void undo_poke(void)
+{
+	int i;
+
+	for (i = 1; i >= 0; i--)
+		if (poke_on[i]) {
+			poke8(poke_pa[i] - SRAM_BASE, poke_old[i]);
+			pr_info("poke %d: restored to %u\n", i, poke_old[i]);
+			poke_on[i] = false;
+		}
+	if (sram_map) {
+		iounmap(sram_map);
+		sram_map = NULL;
+	}
 }
 
 /* NOTE: walks the QoS list without the (private) pm_qos lock. Racy but short. */
@@ -357,6 +427,7 @@ static int __init oc_init(void)
 		apply, little_khz, big_khz, little_dv, big_dv,
 		test_cpu, test_mhz, test_dv, dump_pa, dump_len);
 	do_dump();
+	do_poke();
 	for (i = 0; i < 2; i++)
 		dom_setup(&doms[i]);
 	return 0;
@@ -374,6 +445,7 @@ static void __exit oc_exit(void)
 	cancel_work_sync(&fix_work);
 	for (i = 1; i >= 0; i--)
 		dom_restore(&doms[i]);
+	undo_poke();
 	pr_info("restored (requests lowered back %u times)\n", resets);
 }
 
