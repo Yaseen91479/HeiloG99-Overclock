@@ -37,6 +37,7 @@ int main(int argc, char **argv)
 	const char *base;
 	int fd, i, k, is_gpu;
 	unsigned long g, p, q, an, rn;
+	unsigned long bf, pb, dg, rr, rw, pd;
 
 	if (argc >= 3 && !strcmp(argv[1], "-r")) {
 		if (syscall(SYS_delete_module, argv[2], 0)) {
@@ -93,12 +94,21 @@ int main(int argc, char **argv)
 		q = sym("freq_qos_update_request");
 		an = sym("freq_qos_add_notifier");
 		rn = sym("freq_qos_remove_notifier");
+		/* PMIC access from inside the module (regmap of the pwrap device) */
+		bf = sym("bus_find_device_by_name");
+		pb = sym("platform_bus_type");
+		dg = sym("dev_get_regmap");
+		rr = sym("regmap_read");
+		rw = sym("regmap_write");
+		pd = sym("put_device");
 		if (!g || !p || !q) {
 			fprintf(stderr, "CPU symbols not found (need root)\n");
 			return 1;
 		}
 		if (!an || !rn)
 			fprintf(stderr, "note: notifier symbols not found, module will not react to resets\n");
+		if (!bf || !pb || !dg || !rr || !rw)
+			fprintf(stderr, "note: PMIC regmap symbols not found, fast voltage write disabled\n");
 		for (i = 2; i < argc; i++) {
 			if (strlen(params) + strlen(argv[i]) + 2 >= sizeof(params)) {
 				fprintf(stderr, "module parameters too long\n");
@@ -108,7 +118,9 @@ int main(int argc, char **argv)
 			strcat(params, " ");
 		}
 		snprintf(params + strlen(params), sizeof(params) - strlen(params),
-			 "a_get=%lu a_put=%lu a_qos=%lu a_addn=%lu a_remn=%lu", g, p, q, an, rn);
+			 "a_get=%lu a_put=%lu a_qos=%lu a_addn=%lu a_remn=%lu "
+			 "a_bfind=%lu a_pbus=%lu a_dgr=%lu a_rmr=%lu a_rmw=%lu a_putd=%lu",
+			 g, p, q, an, rn, bf, pb, dg, rr, rw, pd);
 	}
 
 	fd = open(argv[1], O_RDONLY);
