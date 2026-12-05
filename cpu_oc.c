@@ -3,7 +3,7 @@
  * cpu_oc - experimental CPU max-frequency raise for MT6789 (Helio G99), Galaxy A07.
  * Default is dry-run (apply=0): it only prints what it finds to dmesg.
  *
- * Params:
+ * Params (set at load time):
  *   apply=1          really change things (default 0 = dump only)
  *   little_khz=N     new max for policy0 (CPU0..5)   e.g. 2100000
  *   big_khz=N        new max for policy6 (CPU6..7)   e.g. 2300000
@@ -17,10 +17,16 @@
  *                    (5000 = +50 mV, max 6250). Restored when the module is removed
  *   dump_pa=N        read-only: print the non-zero 32-byte lines of a physical range
  *   dump_len=N       length of that range in bytes (max 0x40000)
- *   poke_pa=A,B      write one byte at up to 2 physical addresses INSIDE the mcupm
- *   poke_val=X,Y     SRAM (0x0c540000..0x0c55ffff) with the values X,Y (0..255).
- *                    Needs apply=1. The old bytes are restored when the module is removed
- *   a_get/a_put/a_qos  kernel symbol addresses, filled in by the loader
+ *   a_*              kernel symbol addresses, filled in by the loader
+ *
+ * Params (runtime, /sys/module/cpu_oc/parameters/):
+ *   pmtest=1         read-only PMIC check through the kernel regmap (look at dmesg)
+ *   fast_vp=N        vproc12 voltage code to apply  (uV = 500000 + 6250 * code)
+ *   fast_vs=N        vsram_proc12 voltage code      (must be 16..32 codes above vp)
+ *   fast_hw=N        code the hardware writes for the top row (43 = 0x2b)
+ *   arm=1            start the watcher on CPU0: it spins on PMIC reg 0x1426 until the
+ *                    hardware writes fast_hw, then writes vsram and vproc at once.
+ *                    Arm it, THEN trigger the frequency transition.
  *
  * LUT row format (32 bit):
  *   bits 11:0   frequency in MHz
@@ -36,6 +42,9 @@
 #include <linux/plist.h>
 #include <linux/io.h>
 #include <linux/workqueue.h>
+#include <linux/device.h>
+
+struct regmap;
 
 #define LUT_ROWS	32
 #define LUT_SIZE	0x120
@@ -47,18 +56,25 @@
 #define MAX_VOLT	95000		/* safety: never above 950 mV (unit 10 uV) */
 #define MAX_TEST_DV	6250		/* voltage test: at most +62.5 mV */
 #define MAX_DUMP	0x40000		/* dump: at most 256 KiB */
-#define SRAM_BASE	0x0c540000UL	/* mcupm SRAM, AP view */
-#define SRAM_SIZE	0x20000UL
 #define MAX_REQ		16
 #define MAX_STEP_KHZ	800000		/* safety: refuse bigger jumps */
+
+/* PMIC (MT6366) registers, uV = 500000 + 6250 * code */
+#define PM_REG_ID	0x0000
+#define PM_CHIP_ID	0x2800
+#define PM_REG_VPROC	0x1426		/* vproc12: big cores */
+#define PM_REG_VSRAM	0x1bf0		/* vsram_proc12 */
+#define MAX_VP_CODE	60		/* safety: vproc at most 875 mV */
+#define MAX_VS_CODE	76		/* safety: vsram at most 975 mV */
+#define VS_MIN_GAP	16		/* vsram must stay >= vproc + 100 mV */
+#define VS_MAX_GAP	32		/* ... and <= vproc + 200 mV */
 
 static bool apply;
 static ulong little_khz, big_khz, little_dv, big_dv;
 static ulong test_cpu, test_mhz, test_dv;
 static ulong dump_pa, dump_len;
-static ulong poke_pa[2], poke_val[2];
-static int npoke_pa, npoke_val;
 static ulong a_get, a_put, a_qos, a_addn, a_remn;
+static ulong a_bfind, a_pbus, a_dgr, a_rmr, a_rmw, a_putd;
 static uint resets;		/* how many times something lowered a request back */
 module_param(resets, uint, 0444);
 module_param(apply, bool, 0444);
@@ -71,13 +87,17 @@ module_param(test_mhz, ulong, 0444);
 module_param(test_dv, ulong, 0444);
 module_param(dump_pa, ulong, 0444);
 module_param(dump_len, ulong, 0444);
-module_param_array(poke_pa, ulong, &npoke_pa, 0444);
-module_param_array(poke_val, ulong, &npoke_val, 0444);
 module_param(a_get, ulong, 0444);
 module_param(a_put, ulong, 0444);
 module_param(a_qos, ulong, 0444);
 module_param(a_addn, ulong, 0444);
 module_param(a_remn, ulong, 0444);
+module_param(a_bfind, ulong, 0444);
+module_param(a_pbus, ulong, 0444);
+module_param(a_dgr, ulong, 0444);
+module_param(a_rmr, ulong, 0444);
+module_param(a_rmw, ulong, 0444);
+module_param(a_putd, ulong, 0444);
 
 static struct cpufreq_policy *(*p_get)(unsigned int cpu);
 static void (*p_put)(struct cpufreq_policy *policy);
@@ -86,6 +106,12 @@ static int (*p_addn)(struct freq_constraints *qos, enum freq_qos_req_type type,
 		     struct notifier_block *nb);
 static int (*p_remn)(struct freq_constraints *qos, enum freq_qos_req_type type,
 		     struct notifier_block *nb);
+static struct device *(*p_bfind)(const struct bus_type *bus, struct device *start,
+				 const char *name);
+static struct regmap *(*p_dgr)(struct device *dev, const char *name);
+static int (*p_rmr)(struct regmap *map, unsigned int reg, unsigned int *val);
+static int (*p_rmw)(struct regmap *map, unsigned int reg, unsigned int val);
+static void (*p_putd)(struct device *dev);
 
 struct dom {
 	int cpu;
@@ -109,6 +135,133 @@ static struct dom doms[2] = {
 	{ .cpu = 0, .lut_pa = 0x11bc10, .new_khz = &little_khz, .dv = &little_dv, .lut_row = -1, .tst_row = -1 },
 	{ .cpu = 6, .lut_pa = 0x11bd30, .new_khz = &big_khz,    .dv = &big_dv,    .lut_row = -1, .tst_row = -1 },
 };
+
+/* ---------------------------------------------------------------- PMIC --- */
+
+static struct regmap *pm_map;
+
+/* Find the PMIC regmap (the pwrap device owns it) and verify the chip id. */
+static int pm_lookup(void)
+{
+	static const char * const names[] = {
+		"10026000.pwrap", "10026000.pwrap:mt6366", "mt-pmic",
+	};
+	int i;
+
+	if (pm_map)
+		return 0;
+	if (!p_bfind || !p_dgr || !p_rmr || !p_rmw || !a_pbus) {
+		pr_err("pmic: symbols missing, use the loader\n");
+		return -ENOSYS;
+	}
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		struct device *dev = p_bfind((const struct bus_type *)a_pbus,
+					     NULL, names[i]);
+		struct regmap *m;
+		unsigned int id = 0;
+
+		if (!dev)
+			continue;
+		m = p_dgr(dev, NULL);
+		if (!m && dev->parent)
+			m = p_dgr(dev->parent, NULL);
+		if (p_putd)
+			p_putd(dev);
+		if (!m) {
+			pr_info("pmic: %s found, no regmap\n", names[i]);
+			continue;
+		}
+		if (p_rmr(m, PM_REG_ID, &id) || id != PM_CHIP_ID) {
+			pr_info("pmic: %s regmap has chip id %04x, skipped\n",
+				names[i], id);
+			continue;
+		}
+		pm_map = m;
+		pr_info("pmic: using the regmap of %s (chip id %04x)\n", names[i], id);
+		return 0;
+	}
+	pr_err("pmic: regmap not found\n");
+	return -ENODEV;
+}
+
+static int pmtest_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int id = 0, vp = 0, vs = 0;
+	int r1, r2, r3;
+
+	if (pm_lookup())
+		return -ENODEV;
+	r1 = p_rmr(pm_map, PM_REG_ID, &id);
+	r2 = p_rmr(pm_map, PM_REG_VPROC, &vp);
+	r3 = p_rmr(pm_map, PM_REG_VSRAM, &vs);
+	pr_info("pmic: test id=%04x(%d) vproc=%02x(%d) vsram=%02x(%d)\n",
+		id, r1, vp, r2, vs, r3);
+	if (!r1 && !r2 && !r3 && id == PM_CHIP_ID)
+		pr_info("pmic: test ok\n");
+	return 0;
+}
+static const struct kernel_param_ops pmtest_ops = { .set = pmtest_set };
+module_param_cb(pmtest, &pmtest_ops, NULL, 0200);
+
+/* Fast watcher: wait for the hardware's own voltage write, overwrite it at once. */
+static uint fast_vp, fast_vs, fast_hw = 43;
+static uint fast_iters = 40000;
+static bool fast_busy, fast_stop;
+module_param(fast_vp, uint, 0644);
+module_param(fast_vs, uint, 0644);
+module_param(fast_hw, uint, 0644);
+module_param(fast_iters, uint, 0644);
+
+static struct work_struct fast_work;
+
+static void fast_fn(struct work_struct *w)
+{
+	unsigned int v = 0, vp = fast_vp, vs = fast_vs, hw = fast_hw;
+	uint i, n = fast_iters;
+	bool hit = false;
+
+	for (i = 0; i < n && !READ_ONCE(fast_stop); i++) {
+		if (p_rmr(pm_map, PM_REG_VPROC, &v))
+			break;
+		if (v == hw) {
+			p_rmw(pm_map, PM_REG_VSRAM, vs);	/* sram first */
+			p_rmw(pm_map, PM_REG_VPROC, vp);
+			hit = true;
+			break;
+		}
+	}
+	if (hit)
+		pr_info("fast: ok polls=%u wrote vsram=%u vproc=%u\n", i, vs, vp);
+	else
+		pr_err("fast: timeout polls=%u last=%02x\n", i, v);
+	WRITE_ONCE(fast_busy, false);
+}
+
+static int arm_set(const char *val, const struct kernel_param *kp)
+{
+	if (READ_ONCE(fast_busy))
+		return -EBUSY;
+	if (pm_lookup())
+		return -ENODEV;
+	if (fast_vp < fast_hw || fast_vp > MAX_VP_CODE ||
+	    fast_vs < fast_vp + VS_MIN_GAP || fast_vs > fast_vp + VS_MAX_GAP ||
+	    fast_vs > MAX_VS_CODE) {
+		pr_err("fast: refused vp=%u vs=%u hw=%u (vp %u..%d, vs vp+%d..vp+%d, max %d)\n",
+		       fast_vp, fast_vs, fast_hw, fast_hw, MAX_VP_CODE,
+		       VS_MIN_GAP, VS_MAX_GAP, MAX_VS_CODE);
+		return -EINVAL;
+	}
+	WRITE_ONCE(fast_stop, false);
+	WRITE_ONCE(fast_busy, true);
+	pr_info("fast: armed vp=%u vs=%u (waiting for hw code %u)\n",
+		fast_vp, fast_vs, fast_hw);
+	schedule_work_on(0, &fast_work);
+	return 0;
+}
+static const struct kernel_param_ops arm_ops = { .set = arm_set };
+module_param_cb(arm, &arm_ops, NULL, 0200);
+
+/* ------------------------------------------------------------ dump etc --- */
 
 /* Read-only physical range dump: only lines with at least one non-zero word. */
 static void do_dump(void)
@@ -141,68 +294,6 @@ static void do_dump(void)
 	}
 	iounmap(p);
 	pr_info("dump: done, %lx bytes at %lx\n", len, dump_pa);
-}
-
-/* Byte poke inside the mcupm SRAM, done as a 32-bit read-modify-write. */
-static void __iomem *sram_map;
-static u8 poke_old[2];
-static bool poke_on[2];
-
-static u8 poke8(ulong off, u8 val)
-{
-	ulong wo = off & ~3UL;
-	u32 sh = (off & 3) * 8;
-	u32 w = readl(sram_map + wo);
-	u8 old = (w >> sh) & 0xff;
-
-	w = (w & ~(0xffU << sh)) | ((u32)val << sh);
-	writel(w, sram_map + wo);
-	return old;
-}
-
-static void do_poke(void)
-{
-	int i;
-
-	if (!apply)
-		return;
-	for (i = 0; i < 2; i++) {
-		if (!poke_pa[i])
-			continue;
-		if (poke_pa[i] < SRAM_BASE || poke_pa[i] >= SRAM_BASE + SRAM_SIZE ||
-		    poke_val[i] > 0xff) {
-			pr_err("poke %d: refused pa=%lx val=%lu\n",
-			       i, poke_pa[i], poke_val[i]);
-			continue;
-		}
-		if (!sram_map) {
-			sram_map = ioremap(SRAM_BASE, SRAM_SIZE);
-			if (!sram_map) {
-				pr_err("poke: ioremap failed\n");
-				return;
-			}
-		}
-		poke_old[i] = poke8(poke_pa[i] - SRAM_BASE, poke_val[i]);
-		poke_on[i] = true;
-		pr_info("poke %d: %lx %u -> %lu\n",
-			i, poke_pa[i], poke_old[i], poke_val[i]);
-	}
-}
-
-static void undo_poke(void)
-{
-	int i;
-
-	for (i = 1; i >= 0; i--)
-		if (poke_on[i]) {
-			poke8(poke_pa[i] - SRAM_BASE, poke_old[i]);
-			pr_info("poke %d: restored to %u\n", i, poke_old[i]);
-			poke_on[i] = false;
-		}
-	if (sram_map) {
-		iounmap(sram_map);
-		sram_map = NULL;
-	}
 }
 
 /* NOTE: walks the QoS list without the (private) pm_qos lock. Racy but short. */
@@ -421,13 +512,21 @@ static int __init oc_init(void)
 		p_addn = (void *)a_addn;
 		p_remn = (void *)a_remn;
 	}
+	if (a_bfind && a_dgr && a_rmr && a_rmw && a_pbus) {
+		p_bfind = (void *)a_bfind;
+		p_dgr = (void *)a_dgr;
+		p_rmr = (void *)a_rmr;
+		p_rmw = (void *)a_rmw;
+		if (a_putd)
+			p_putd = (void *)a_putd;
+	}
 	INIT_WORK(&fix_work, fix_fn);
+	INIT_WORK(&fast_work, fast_fn);
 
 	pr_info("apply=%d little=%lu big=%lu little_dv=%lu big_dv=%lu test_cpu=%lu test_mhz=%lu test_dv=%lu dump_pa=%lx dump_len=%lx\n",
 		apply, little_khz, big_khz, little_dv, big_dv,
 		test_cpu, test_mhz, test_dv, dump_pa, dump_len);
 	do_dump();
-	do_poke();
 	for (i = 0; i < 2; i++)
 		dom_setup(&doms[i]);
 	return 0;
@@ -437,6 +536,8 @@ static void __exit oc_exit(void)
 {
 	int i;
 
+	WRITE_ONCE(fast_stop, true);
+	cancel_work_sync(&fast_work);
 	for (i = 0; i < 2; i++)
 		if (doms[i].nb_on) {
 			p_remn(&doms[i].pol->constraints, FREQ_QOS_MAX, &doms[i].nb);
@@ -445,7 +546,6 @@ static void __exit oc_exit(void)
 	cancel_work_sync(&fix_work);
 	for (i = 1; i >= 0; i--)
 		dom_restore(&doms[i]);
-	undo_poke();
 	pr_info("restored (requests lowered back %u times)\n", resets);
 }
 
