@@ -205,7 +205,7 @@ module_param_cb(pmtest, &pmtest_ops, NULL, 0200);
 
 /* Fast watcher: wait for the hardware's own voltage write, overwrite it at once. */
 static uint fast_vp, fast_vs, fast_hw = 43;
-static uint fast_iters = 40000;
+static uint fast_iters = 200000;
 static bool fast_busy, fast_stop;
 module_param(fast_vp, uint, 0644);
 module_param(fast_vs, uint, 0644);
@@ -220,6 +220,7 @@ static void fast_fn(struct work_struct *w)
 	uint i, n = fast_iters;
 	bool hit = false;
 
+		pr_info("fast: running on cpu %d\n", raw_smp_processor_id());
 	for (i = 0; i < n && !READ_ONCE(fast_stop); i++) {
 		if (p_rmr(pm_map, PM_REG_VPROC, &v))
 			break;
@@ -255,7 +256,7 @@ static int arm_set(const char *val, const struct kernel_param *kp)
 	WRITE_ONCE(fast_busy, true);
 	pr_info("fast: armed vp=%u vs=%u (waiting for hw code %u)\n",
 		fast_vp, fast_vs, fast_hw);
-	schedule_work_on(0, &fast_work);
+	schedule_work_on(1, &fast_work);
 	return 0;
 }
 static const struct kernel_param_ops arm_ops = { .set = arm_set };
