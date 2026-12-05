@@ -14,7 +14,7 @@
  *   test_mhz=N       voltage test: LUT row to change, must be BELOW the stock max
  *                    (e.g. 725). Needs apply=1
  *   test_dv=N        voltage test: extra voltage for that row, unit = 10 uV
- *                    (5000 = +50 mV, max 6250). Restored when the module is removed
+ *                    (5000 = +50 mV, max 40000). Restored when the module is removed
  *   dump_pa=N        read-only: print the non-zero 32-byte lines of a physical range
  *   dump_len=N       length of that range in bytes (max 0x40000)
  *   a_*              kernel symbol addresses, filled in by the loader
@@ -24,7 +24,7 @@
  *   fast_vp=N        vproc12 voltage code to apply  (uV = 500000 + 6250 * code)
  *   fast_vs=N        vsram_proc12 voltage code      (must be 16..32 codes above vp)
  *   fast_hw=N        code the hardware writes for the top row (43 = 0x2b)
- *   arm=1            start the watcher on CPU0: it spins on PMIC reg 0x1426 until the
+ *   arm=1            start the watcher on CPU1: it spins on PMIC reg 0x1426 until the
  *                    hardware writes fast_hw, then writes vsram and vproc at once.
  *                    Arm it, THEN trigger the frequency transition.
  *
@@ -52,9 +52,9 @@ struct regmap;
 #define LUT_VOLT_SHIFT	12
 #define LUT_VOLT_MASK	0x1ffffU	/* bits 28:12, unit 10 uV */
 #define VOLT_STEP	625		/* 6.25 mV */
-#define MAX_DV		10000		/* safety: at most +100 mV (unit 10 uV) */
-#define MAX_VOLT	95000		/* safety: never above 950 mV (unit 10 uV) */
-#define MAX_TEST_DV	6250		/* voltage test: at most +62.5 mV */
+#define MAX_DV		40000		/* up to +400 mV (64 * 625, unit 10 uV) */
+#define MAX_VOLT	130000		/* up to 1300 mV (unit 10 uV) */
+#define MAX_TEST_DV	40000		/* voltage test: up to +400 mV (64 * 625) */
 #define MAX_DUMP	0x40000		/* dump: at most 256 KiB */
 #define MAX_REQ		16
 #define MAX_STEP_KHZ	800000		/* safety: refuse bigger jumps */
@@ -64,8 +64,8 @@ struct regmap;
 #define PM_CHIP_ID	0x2800
 #define PM_REG_VPROC	0x1426		/* vproc12: big cores */
 #define PM_REG_VSRAM	0x1bf0		/* vsram_proc12 */
-#define MAX_VP_CODE	60		/* safety: vproc at most 875 mV */
-#define MAX_VS_CODE	76		/* safety: vsram at most 975 mV */
+#define MAX_VP_CODE	111		/* up to 1193.75 mV while keeping >=100 mV gap under 127 */
+#define MAX_VS_CODE	127		/* 7-bit max code (0x7f) = 1293.75 mV */
 #define VS_MIN_GAP	16		/* vsram must stay >= vproc + 100 mV */
 #define VS_MAX_GAP	32		/* ... and <= vproc + 200 mV */
 
