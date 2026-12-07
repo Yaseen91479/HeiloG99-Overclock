@@ -24,9 +24,21 @@
  *   fast_vp=N        vproc12 voltage code to apply  (uV = 500000 + 6250 * code)
  *   fast_vs=N        vsram_proc12 voltage code      (must be 16..32 codes above vp)
  *   fast_hw=N        code the hardware writes for the top row (43 = 0x2b)
- *   arm=1            start the watcher on CPU1: it spins on PMIC reg 0x1426 until the
- *                    hardware writes fast_hw, then writes vsram and vproc at once.
- *                    Arm it, THEN trigger the frequency transition.
+ *   fast_keep=1      keep watching after the first hit (default). The firmware puts the
+ *                    stock code back on its own now and then (seen 12-70 s after a write,
+ *                    sometimes never), so a one-shot watcher loses the voltage later.
+ *                    0 = old one-shot behaviour.
+ *   fast_poll_us=N   pause between polls once the first hit happened (0 = none)
+ *   fast_hits        read-only: how many times the voltage was (re)applied
+ *   fast_errs        read-only: PMIC read/write errors seen by the watcher
+ *   arm=1            start the watcher: it polls PMIC reg 0x1426 until the hardware writes
+ *                    fast_hw, then writes vsram and vproc at once. Arm it, THEN trigger the
+ *                    frequency transition (park the cluster BELOW the top row first, so the
+ *                    register does not already read fast_hw).
+ *   arm=0            stop the watcher
+ *
+ * NOTE: little_dv / big_dv only change the LUT voltage field. Tests showed the regulator
+ * does not follow it, so the real voltage has to be written through the PMIC (arm=1).
  *
  * LUT row format (32 bit):
  *   bits 11:0   frequency in MHz
@@ -43,6 +55,9 @@
 #include <linux/io.h>
 #include <linux/workqueue.h>
 #include <linux/device.h>
+#include <linux/delay.h>
+#include <linux/sched.h>
+#include <linux/cpumask.h>
 
 struct regmap;
 
@@ -64,8 +79,8 @@ struct regmap;
 #define PM_CHIP_ID	0x2800
 #define PM_REG_VPROC	0x1426		/* vproc12: big cores */
 #define PM_REG_VSRAM	0x1bf0		/* vsram_proc12 */
-#define MAX_VP_CODE	111		/* up to 1193.75 mV while keeping >=100 mV gap under 127 */
-#define MAX_VS_CODE	127		/* 7-bit max code (0x7f) = 1293.75 mV */
+#define MAX_VP_CODE	68		/* 925 mV: raise only with a reason */
+#define MAX_VS_CODE	84		/* 1025 mV */
 #define VS_MIN_GAP	16		/* vsram must stay >= vproc + 100 mV */
 #define VS_MAX_GAP	32		/* ... and <= vproc + 200 mV */
 
@@ -203,60 +218,121 @@ static int pmtest_set(const char *val, const struct kernel_param *kp)
 static const struct kernel_param_ops pmtest_ops = { .set = pmtest_set };
 module_param_cb(pmtest, &pmtest_ops, NULL, 0200);
 
-/* Fast watcher: wait for the hardware's own voltage write, overwrite it at once. */
+/* Fast watcher: wait for the hardware's own voltage write, overwrite it at once,
+ * and (fast_keep=1) do it again every time the hardware puts its code back. */
 static uint fast_vp, fast_vs, fast_hw = 43;
-static uint fast_iters = 200000;
+static uint fast_iters = 200000;	/* polls to wait for the FIRST hardware write */
+static uint fast_keep = 1;
+static uint fast_poll_us;
+static uint fast_hits, fast_errs;
 static bool fast_busy, fast_stop;
 module_param(fast_vp, uint, 0644);
 module_param(fast_vs, uint, 0644);
 module_param(fast_hw, uint, 0644);
 module_param(fast_iters, uint, 0644);
+module_param(fast_keep, uint, 0644);
+module_param(fast_poll_us, uint, 0644);
+module_param(fast_hits, uint, 0444);
+module_param(fast_errs, uint, 0444);
 
 static struct work_struct fast_work;
 
+static bool fast_valid(uint vp, uint vs, uint hw)
+{
+	return vp >= hw && vp <= MAX_VP_CODE &&
+	       vs >= vp + VS_MIN_GAP && vs <= vp + VS_MAX_GAP &&
+	       vs <= MAX_VS_CODE;
+}
+
 static void fast_fn(struct work_struct *w)
 {
-	unsigned int v = 0, vp = fast_vp, vs = fast_vs, hw = fast_hw;
-	uint i, n = fast_iters;
-	bool hit = false;
+	uint v = 0, i, errs = 0, hw = READ_ONCE(fast_hw);
+	bool hit = false, bad_logged = false;
 
-		pr_info("fast: running on cpu %d\n", raw_smp_processor_id());
-	for (i = 0; i < n && !READ_ONCE(fast_stop); i++) {
-		if (p_rmr(pm_map, PM_REG_VPROC, &v))
+	pr_info("fast: running on cpu %d\n", raw_smp_processor_id());
+	WRITE_ONCE(fast_hits, 0);
+	WRITE_ONCE(fast_errs, 0);
+	for (i = 0; !READ_ONCE(fast_stop); i++) {
+		uint vp, vs;
+
+		if (!hit && i >= READ_ONCE(fast_iters))
 			break;
-		if (v == hw) {
-			p_rmw(pm_map, PM_REG_VSRAM, vs);	/* sram first */
-			p_rmw(pm_map, PM_REG_VPROC, vp);
-			hit = true;
-			break;
+		if (!(i & 0x3ff))
+			cond_resched();
+		if (hit && fast_poll_us)
+			usleep_range(fast_poll_us, fast_poll_us + fast_poll_us / 4 + 1);
+
+		if (p_rmr(pm_map, PM_REG_VPROC, &v)) {
+			WRITE_ONCE(fast_errs, READ_ONCE(fast_errs) + 1);
+			if (++errs > 1000)
+				break;
+			continue;
 		}
+		errs = 0;
+		vp = READ_ONCE(fast_vp);
+		vs = READ_ONCE(fast_vs);
+		if (v != hw || vp == hw)
+			continue;
+		if (!fast_valid(vp, vs, hw)) {
+			if (!bad_logged)
+				pr_err("fast: refused vp=%u vs=%u (limits changed while running?)\n",
+				       vp, vs);
+			bad_logged = true;
+			continue;
+		}
+		if (p_rmw(pm_map, PM_REG_VSRAM, vs) ||	/* sram first */
+		    p_rmw(pm_map, PM_REG_VPROC, vp)) {
+			WRITE_ONCE(fast_errs, READ_ONCE(fast_errs) + 1);
+			continue;
+		}
+		WRITE_ONCE(fast_hits, READ_ONCE(fast_hits) + 1);
+		if (READ_ONCE(fast_hits) <= 10)
+			pr_info("fast: hit #%u polls=%u wrote vsram=%u vproc=%u\n",
+				READ_ONCE(fast_hits), i, vs, vp);
+		hit = true;
+		if (!READ_ONCE(fast_keep))
+			break;
 	}
 	if (hit)
-		pr_info("fast: ok polls=%u wrote vsram=%u vproc=%u\n", i, vs, vp);
+		pr_info("fast: stopped, hits=%u errs=%u\n", READ_ONCE(fast_hits),
+			READ_ONCE(fast_errs));
 	else
-		pr_err("fast: timeout polls=%u last=%02x\n", i, v);
+		pr_err("fast: no hardware write seen (polls=%u last=%02x errs=%u)\n",
+		       i, v, READ_ONCE(fast_errs));
 	WRITE_ONCE(fast_busy, false);
 }
 
 static int arm_set(const char *val, const struct kernel_param *kp)
 {
+	unsigned int cur = 0;
+	bool on;
+	int ret = kstrtobool(val, &on), cpu;
+
+	if (ret)
+		return ret;
+	if (!on) {
+		WRITE_ONCE(fast_stop, true);
+		return 0;
+	}
 	if (READ_ONCE(fast_busy))
 		return -EBUSY;
 	if (pm_lookup())
 		return -ENODEV;
-	if (fast_vp < fast_hw || fast_vp > MAX_VP_CODE ||
-	    fast_vs < fast_vp + VS_MIN_GAP || fast_vs > fast_vp + VS_MAX_GAP ||
-	    fast_vs > MAX_VS_CODE) {
+	if (!fast_valid(fast_vp, fast_vs, fast_hw)) {
 		pr_err("fast: refused vp=%u vs=%u hw=%u (vp %u..%d, vs vp+%d..vp+%d, max %d)\n",
 		       fast_vp, fast_vs, fast_hw, fast_hw, MAX_VP_CODE,
 		       VS_MIN_GAP, VS_MAX_GAP, MAX_VS_CODE);
 		return -EINVAL;
 	}
+	if (!p_rmr(pm_map, PM_REG_VPROC, &cur) && cur == fast_hw)
+		pr_warn("fast: vproc already reads %u (cluster is on the top row); park below it before the transition\n",
+			cur);
 	WRITE_ONCE(fast_stop, false);
 	WRITE_ONCE(fast_busy, true);
-	pr_info("fast: armed vp=%u vs=%u (waiting for hw code %u)\n",
-		fast_vp, fast_vs, fast_hw);
-	schedule_work_on(1, &fast_work);
+	pr_info("fast: armed vp=%u vs=%u keep=%u (waiting for hw code %u)\n",
+		fast_vp, fast_vs, fast_keep, fast_hw);
+	cpu = cpu_online(1) ? 1 : cpumask_first(cpu_online_mask);
+	schedule_work_on(cpu, &fast_work);
 	return 0;
 }
 static const struct kernel_param_ops arm_ops = { .set = arm_set };
