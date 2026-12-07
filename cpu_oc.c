@@ -30,12 +30,16 @@
  *                    0 = old one-shot behaviour.
  *   fast_poll_us=N   pause between polls once the first hit happened (0 = none)
  *   fast_hits        read-only: how many times the voltage was (re)applied
+ *   fast_polls       read-only: PMIC polls done so far (polls per second = how fast the
+ *                    watcher reacts: reaction time is about one poll + two writes)
  *   fast_errs        read-only: PMIC read/write errors seen by the watcher
  *   arm=1            start the watcher: it polls PMIC reg 0x1426 until the hardware writes
  *                    fast_hw, then writes vsram and vproc at once. Arm it, THEN trigger the
  *                    frequency transition (park the cluster BELOW the top row first, so the
  *                    register does not already read fast_hw).
  *   arm=0            stop the watcher
+ *   The watcher thread runs at nice -20 (restored when it stops) so normal tasks on its CPU
+ *   rarely preempt it.
  *
  * NOTE: little_dv / big_dv only change the LUT voltage field. Tests showed the regulator
  * does not follow it, so the real voltage has to be written through the PMIC (arm=1).
@@ -224,7 +228,7 @@ static uint fast_vp, fast_vs, fast_hw = 43;
 static uint fast_iters = 200000;	/* polls to wait for the FIRST hardware write */
 static uint fast_keep = 1;
 static uint fast_poll_us;
-static uint fast_hits, fast_errs;
+static uint fast_hits, fast_errs, fast_polls;
 static bool fast_busy, fast_stop;
 module_param(fast_vp, uint, 0644);
 module_param(fast_vs, uint, 0644);
@@ -234,6 +238,7 @@ module_param(fast_keep, uint, 0644);
 module_param(fast_poll_us, uint, 0644);
 module_param(fast_hits, uint, 0444);
 module_param(fast_errs, uint, 0444);
+module_param(fast_polls, uint, 0444);
 
 static struct work_struct fast_work;
 
@@ -248,15 +253,19 @@ static void fast_fn(struct work_struct *w)
 {
 	uint v = 0, i, errs = 0, hw = READ_ONCE(fast_hw);
 	bool hit = false, bad_logged = false;
+	int old_nice = task_nice(current);
 
 	pr_info("fast: running on cpu %d\n", raw_smp_processor_id());
 	WRITE_ONCE(fast_hits, 0);
 	WRITE_ONCE(fast_errs, 0);
+	WRITE_ONCE(fast_polls, 0);
+	set_user_nice(current, MIN_NICE);	/* fewer preemptions; restored below */
 	for (i = 0; !READ_ONCE(fast_stop); i++) {
 		uint vp, vs;
 
 		if (!hit && i >= READ_ONCE(fast_iters))
 			break;
+		WRITE_ONCE(fast_polls, i);
 		if (!(i & 0x3ff))
 			cond_resched();
 		if (hit && fast_poll_us)
@@ -299,6 +308,7 @@ static void fast_fn(struct work_struct *w)
 	else
 		pr_err("fast: no hardware write seen (polls=%u last=%02x errs=%u)\n",
 		       i, v, READ_ONCE(fast_errs));
+	set_user_nice(current, old_nice);
 	WRITE_ONCE(fast_busy, false);
 }
 
